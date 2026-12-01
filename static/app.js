@@ -70,7 +70,33 @@ function clearResult() {
   field("result-empty").hidden = false;
   field("result-empty").textContent = "翻译完成后在这里预览";
   field("output-info").textContent = "";
+  field("download").removeAttribute("href");
   field("download").hidden = true;
+}
+
+function resetImage() {
+  pending?.abort();
+  pending = undefined;
+  webJob = undefined;
+  image = undefined;
+  if (field("reply-dialog").open) field("reply-dialog").close();
+  for (const id of ["prompt", "reply", "file"]) field(id).value = "";
+  field("reply-error").textContent = "";
+  field("reply-note").textContent = "";
+  if (sourceUrl) URL.revokeObjectURL(sourceUrl);
+  sourceUrl = undefined;
+  field("source-preview").removeAttribute("src");
+  field("source-preview").hidden = true;
+  field("source-empty").textContent = "拖入、粘贴或选择图片";
+  field("source-empty").hidden = false;
+  field("source-name").textContent = "";
+  field("original").hidden = false;
+  field("toggle").textContent = "收起原图";
+  field("clear-image").disabled = true;
+  field("translate").disabled = true;
+  field("render").disabled = false;
+  field("activity").hidden = true;
+  clearResult();
 }
 
 function importImage(file) {
@@ -79,12 +105,10 @@ function importImage(file) {
     message("请上传小于 19 MiB 的图片。");
     return;
   }
-  pending?.abort();
-  webJob = undefined;
+  resetImage();
+  field("clear-image").disabled = false;
   image = file;
-  if (sourceUrl) URL.revokeObjectURL(sourceUrl);
   sourceUrl = URL.createObjectURL(file);
-  clearResult();
   field("source-name").textContent = file.name;
   field("source-preview").src = sourceUrl;
   field("source-preview").hidden = false;
@@ -137,6 +161,27 @@ async function submit(data) {
   feedback.textContent = "";
   if (action === "render") feedback.textContent = "正在生成译图…";
   else message(action === "prepare" ? "正在识别文字…" : "正在识别文字并请求翻译服务…");
+  field("activity").hidden = false;
+  const job = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
+  data.set("job", job);
+  const started = Date.now();
+  let timer;
+  async function showProgress() {
+    if (pending !== controller) return;
+    try {
+      const reply = await fetch("/api/progress/" + job, {signal: controller.signal});
+      if (reply.ok) {
+        const {message: stage} = await reply.json();
+        if (stage && pending === controller) {
+          const text = stage + " · " + Math.floor((Date.now()-started)/1000) + " 秒";
+          if (action === "render") feedback.textContent = text;
+          else message(text);
+        }
+      }
+    } catch { /* The image request reports connection errors. */ }
+    if (pending === controller) timer = setTimeout(showProgress, 1100);
+  }
+  timer = setTimeout(showProgress, 500);
   try {
     const response = await fetch("/api/image", {method: "POST", body: data, signal: controller.signal});
     if (!response.ok) {
@@ -145,6 +190,7 @@ async function submit(data) {
     }
     if (action === "prepare") {
       const body = await response.json();
+      if (pending !== controller) return;
       webJob = data;
       field("prompt").value = body.prompt;
       field("reply").value = "";
@@ -157,15 +203,17 @@ async function submit(data) {
       if (controller.signal.aborted) return;
       displayResult(blob, response.headers.get("X-Image-Dimensions") || "", data);
       if (action === "render") field("reply-dialog").close();
-      message("译图已生成，可下载。");
+      message("译图已生成 · " + response.headers.get("X-Translated-Count") + " 条译文 · 可下载。");
     }
   } catch (error) {
-    if (error.name !== "AbortError") {
+    if (pending === controller && error.name !== "AbortError") {
       if (action === "render") feedback.textContent = error.message;
       else message(error.message);
     }
   } finally {
+    clearTimeout(timer);
     if (pending === controller) {
+      field("activity").hidden = true;
       pending = undefined;
       field("translate").disabled = !image;
       field("render").disabled = false;
@@ -200,6 +248,10 @@ window.addEventListener("storage", (event) => {
       field("key-status").textContent = value ? "本地 Key 已同步。" : "此翻译服务的本地 Key 已清除。";
     }
   }
+});
+field("clear-image").addEventListener("click", () => {
+  resetImage();
+  message("已清空原图和译图。可粘贴或选择下一张图片。");
 });
 field("pick-file").addEventListener("click", () => field("file").click());
 field("file").addEventListener("change", (event) => {

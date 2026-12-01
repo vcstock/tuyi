@@ -6,7 +6,7 @@
   <meta name="description" content="图译识别图片中的文字，翻译后按原版面回填。">
   <title>图译 · AI 图片翻译</title>
   <link rel="stylesheet" href="/assets/style.css?v=key-local-1">
-  <script src="/assets/app.js?v=key-local-1" defer></script>
+  <script src="/assets/app.js?v=ocr-3" defer></script>
 </head>
 <body>
   <header>
@@ -31,6 +31,7 @@
     <form id="workbench">
       <div class="toolbar">
         <button id="pick-file" type="button">选择图片</button>
+        <button id="clear-image" type="button" disabled>清空图片</button>
         <input id="file" type="file" accept="image/*,.svg,.svgz,.tif,.tiff,.avif,.qoi,.dds,.tga" hidden>
         <label class="field">译为<select id="language"></select></label>
         <button class="primary" id="translate" disabled>开始翻译</button>
@@ -62,6 +63,7 @@
         <label class="field" id="quality-field" hidden>JPG 画质 <input id="quality" type="number" min="70" max="100" value="92">%</label>
       </div>
       <label class="instructions">术语与翻译要求<textarea id="instructions" rows="2" maxlength="4000" placeholder="例如 ROI → 投资回报率；品牌名保留原文"></textarea></label>
+      <progress id="activity" aria-label="正在处理图片" hidden></progress>
       <p class="status" id="status" role="status">可上传 PNG、JPG、WebP、SVGZ 等图片。</p>
     </form>
     <dialog id="reply-dialog">

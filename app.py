@@ -203,6 +203,8 @@ class App:
         languages = ttk.Combobox(toolbar, textvariable=self.language, values=tuple(LANGUAGES), state="readonly", width=12)
         languages.pack(side="left")
         languages.bind("<<ComboboxSelected>>", self.change_language)
+        self.clear_button = self.button(toolbar, "清空图片", self.clear_image)
+        self.clear_button.pack(side="left")
         self.translate_button = self.button(toolbar, "开始翻译", self.start, primary=True)
         self.translate_button.pack(side="left", padx=8)
         self.save_button = self.button(toolbar, "保存译图", self.save, primary=True)
@@ -257,7 +259,10 @@ class App:
 
         self.status = tk.StringVar(value="之前的设置无法读取，可在「设置」中重新保存。"
                                    if self.settings_error else "支持 PNG、JPG、WebP、SVG、SVGZ 等图片")
-        tk.Label(root, textvariable=self.status, bg=BG, fg=MUTED, anchor="w", padx=22, pady=8).pack(fill="x")
+        status_row = tk.Frame(root, bg=BG)
+        status_row.pack(fill="x")
+        self.activity = ttk.Progressbar(status_row, mode="indeterminate", length=100)
+        tk.Label(status_row, textvariable=self.status, bg=BG, fg=MUTED, anchor="w", padx=22, pady=8).pack(side="left")
         banner = tk.Frame(root, bg="#d8e8ed")
         banner.pack(fill="x")
         link = tk.Button(banner, text="研究报告 · 企业管理报告 · 论文资料", fg=NAVY, bg="#d8e8ed",
@@ -347,6 +352,14 @@ class App:
             self.maybe_start()
 
     def refresh_buttons(self):
+        if self.busy and self.image is not None:
+            if not self.activity.winfo_manager():
+                self.activity.pack(side="right", padx=22)
+                self.activity.start(45)
+        elif self.activity.winfo_manager():
+            self.activity.stop()
+            self.activity.pack_forget()
+        self.clear_button.configure(state="normal" if self.image is not None else "disabled")
         self.save_button.configure(state="normal" if self.result is not None else "disabled")
         self.translate_button.configure(state="normal" if self.image is not None and not self.busy else "disabled")
         self.original_button.configure(state="normal" if self.image is not None else "disabled")
@@ -430,9 +443,21 @@ class App:
         self.generation += 1
         self.image = ImageOps.exif_transpose(image).convert("RGBA")
         self.source = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(" .")[:85] or "image"
+        if not self.original_visible:
+            self.toggle_original()
         self.before.set(self.image)
         self.clear_result()
         self.maybe_start()
+
+    def clear_image(self):
+        self.generation += 1
+        self.image = None
+        self.filename = ""
+        self.before.set(None)
+        self.clear_result()
+        if not self.original_visible:
+            self.toggle_original()
+        self.status.set("已清空原图和译图。可粘贴或选择下一张图片。")
 
     def change_language(self, _event=None):
         if self.image:
@@ -571,7 +596,12 @@ class App:
              ocr_mode, api_base):
         try:
             started = perf_counter()
-            regions = recognize(image, ocr_mode)
+            def progress(message):
+                if generation != self.generation:
+                    raise InterruptedError()
+                self.events.put((generation, "progress", message))
+
+            regions = recognize(image, ocr_mode, progress)
             if not regions:
                 raise ValueError("没有识别到文字。可试用清晰的中文或拉丁字母图片。")
             summary = f"{ocr_backend()} OCR · {perf_counter() - started:.2f} 秒 · {len(regions)} 行"
@@ -581,7 +611,8 @@ class App:
                 return
             self.events.put((generation, "progress", f"{summary} · 正在请求 {provider} 翻译…"))
             translations = translate([text for _, text in regions], language, provider, key, mode, address,
-                                     model, instructions, api_base)
+                                     model, instructions, api_base, progress)
+            progress(f"已翻译 {len(translations)} 条 · 正在按原版面回填…")
             self.render(generation, image, (regions, translations, LANGUAGES[language]), text_percent)
         except requests.exceptions.Timeout:
             self.events.put((generation, "error", "连接翻译服务超时，请检查网络或代理后重试。"))
@@ -706,7 +737,8 @@ class App:
             self.busy = False
             if generation != self.generation:
                 self.refresh_buttons()
-                self.maybe_start()
+                if self.image is not None:
+                    self.maybe_start()
                 continue
             if action == "web":
                 self.browser_translation(generation, *value)
