@@ -1,6 +1,9 @@
 name: Publish Windows release
 
 on:
+  push:
+    tags:
+      - 'windows/v*'
   workflow_dispatch:
     inputs:
       tag:
@@ -19,7 +22,18 @@ jobs:
   release:
     runs-on: windows-latest
     steps:
+      - name: Resolve the source release tag
+        id: source
+        shell: pwsh
+        env:
+          DISPATCH_TAG: ${{ inputs.tag }}
+        run: |
+          $tag = if ($env:GITHUB_EVENT_NAME -eq 'push') { $env:GITHUB_REF_NAME -replace '^windows/', '' } else { $env:DISPATCH_TAG }
+          if ($tag -notmatch '^v\d+\.\d+\.\d+$') { throw 'Invalid release tag.' }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ steps.source.outputs.tag }}
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -29,7 +43,19 @@ jobs:
       - name: Build and smoke-test the Windows executable
         shell: pwsh
         run: ./scripts/build-windows.ps1
+      - name: Publish the tested executable for the source tag
+        if: github.event_name == 'push'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.source.outputs.tag }}
+        run: |
+          $file = 'dist/TuYi-Windows-x64.exe'
+          Copy-Item -LiteralPath dist/TuYi.exe -Destination $file
+          gh release create $env:RELEASE_TAG $file --verify-tag --generate-notes --title "图译 $env:RELEASE_TAG"
+          if ($LASTEXITCODE -ne 0) { throw 'Release publication failed.' }
       - name: Upload and publish the draft release
+        if: github.event_name == 'workflow_dispatch'
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
