@@ -700,9 +700,7 @@ class App:
             if not response.get("1.0", "end-1c").strip() and not paste_reply():
                 return
             try:
-                lines = parse_web_translation(response.get("1.0", "end-1c"), len(regions),
-                                              sources=[source for _, source in regions],
-                                              language=language, instructions=instructions)
+                lines = parse_web_translation(response.get("1.0", "end-1c"), len(regions))
             except ValueError as error:
                 warn(str(error))
                 response.focus_set()

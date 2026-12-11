@@ -5,7 +5,7 @@ from unittest.mock import patch
 import numpy as np
 from PIL import Image, ImageDraw
 
-from translation import english_residue, merge_candidates, parse_web_translation, repaint, translate
+from translation import english_residue, font_file, merge_candidates, parse_web_translation, recover_horizontal_lines, repaint, translate, uniform_font_sizes
 
 
 def box(x, y, w, h):
@@ -50,10 +50,15 @@ class TranslationTests(unittest.TestCase):
         self.assertEqual(requested, [[1, 2, 3, 4], [1, 2, 3]])
         self.assertEqual(result, replies[1] + ["X7 型号"])
 
-    def test_web_flags_suspect_line_and_honors_terminology(self):
-        with self.assertRaisesRegex(ValueError, "第 2 条.*servi"):
-            parse_web_translation("车辆方案\nservi服务", 2, sources=["vehicles", "service"],
-                                  language="繁體中文", instructions="service → 服務")
+    def test_review_keeps_terms_and_web_accepts_completed_replies(self):
+        with patch("translation.request_translation", return_value='{"lines":["Growth 基金"]}') as service:
+            self.assertEqual(translate(["Growth fund"], "简体中文", "DeepSeek API", "", "直接连接", ""), ["Growth 基金"])
+            self.assertEqual(service.call_count, 2)
+        with patch("translation.request_translation", side_effect=['{"lines":["Growth 基金"]}', '{}', '{}']):
+            self.assertEqual(translate(["Growth fund"], "简体中文", "DeepSeek API", "", "直接连接", ""), ["Growth 基金"])
+        with patch("translation.request_translation", return_value='{"lines":[]}'):
+            self.assertEqual(translate(["Preqin"], "简体中文", "DeepSeek API", "", "直接连接", ""), ["Preqin"])
+        self.assertEqual(parse_web_translation("车辆方案\nGrowth 服务", 2), ["车辆方案", "Growth 服务"])
         proper = "OEM 与 OpenAI X7 型号 https://example.com/services"
         self.assertFalse(english_residue(proper, proper, "简体中文", ""))
         self.assertFalse(english_residue("Growth", "Growth 数据", "简体中文", "保留 Growth"))
@@ -81,6 +86,26 @@ class TranslationTests(unittest.TestCase):
     def test_web_supports_legacy_and_numbered_replies(self):
         self.assertEqual(parse_web_translation('{"lines":[" 甲 ","乙"]}', 2), ["甲", "乙"])
         self.assertEqual(parse_web_translation("译文：\n2. 乙\n1. 甲", 2), ["甲", "乙"])
+
+    def test_ink_recovery_joins_only_the_printed_line_in_each_column(self):
+        from unittest.mock import Mock
+        im = Image.new("RGB", (510, 88), "white")
+        draw = ImageDraw.Draw(im)
+        # Simulate an OCR tile containing the first word only.
+        for start in (10, 310):
+            for x in range(start, start+120, 12):
+                draw.rectangle((x, 30, x+6, 48), fill="black")
+        engine = Mock()
+        engine.text_rec.side_effect = lambda crops: ([("whole line", .95)]*len(crops), 0)
+        rows = recover_horizontal_lines(im, [(box(8,28,28,23), "wh")], engine)
+        self.assertEqual([v for _,v in rows], ["whole line","whole line"])
+        self.assertLess(rows[0][0][:,0].max(), rows[1][0][:,0].min())
+
+    def test_common_size_with_different_detector_padding(self):
+        layers = [(None,None,300,h,"基金业绩",None,0,False) for h in (24,32,60)]
+        sizes = uniform_font_sizes(layers, [26,27,56], font_file("zh-CN"), 100)
+        self.assertEqual(sizes[0], sizes[1])
+        self.assertGreater(sizes[2], sizes[0])
 
     def test_interleaved_title_and_duplicate_detail_box(self):
         rows = [(box(10, 12, 90, 25), "Market", .99), (box(100, 65, 50, 12), "other", .95),

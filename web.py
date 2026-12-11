@@ -143,8 +143,7 @@ def process_image():
             reply = request.form.get("reply", "")
             if len(reply) > 100_000:
                 raise ValueError("网页回复过长。")
-            translated = parse_web_translation(reply, len(regions), sources=source_lines,
-                                               language=language, instructions=instructions)
+            translated = parse_web_translation(reply, len(regions))
         else:
             translated = translate(source_lines, language, provider, key, NETWORKS[0], "", model, instructions, progress=progress)
         progress(f"已翻译 {len(translated)} 条 · 正在按原版面回填…")
