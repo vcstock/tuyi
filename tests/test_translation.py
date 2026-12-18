@@ -147,6 +147,25 @@ class TranslationTests(unittest.TestCase):
         self.assertFalse(english_residue("Explain", "Exp", "English", ""))
         self.assertTrue(english_residue("and", "and", "简体中文", "and → 与"))
 
+    def test_chart_labels_match_and_wrapped_credit_is_not_repeated(self):
+        sources = ["Deal volume", "Dealvolume", "Deal value ($bn)", "Deal value ($mn)",
+                   "Source: Example (and affiliates, as", "applicable)*, data through November 15, 2026."]
+        reply = ["交易数量", "交易量", "交易金额（十亿美元）", "交易金额（百万美元）",
+                 "来源：Example 及关联公司，如适用）*，数据截至2026年11月15日。",
+                 "如适用）*，数据截至2026年11月15日。"]
+        expected = ["交易数量", "交易数量", "交易金额（十亿美元）", "交易金额（百万美元）",
+                    "来源：Example 及关联公司，", "如适用*，数据截至2026年11月15日。"]
+        self.assertEqual(parse_web_translation(json.dumps(reply), len(sources), sources=sources), expected)
+        with patch("translation.request_translation", return_value=json.dumps(reply)):
+            self.assertEqual(translate(sources, "简体中文", "DeepSeek API", "", "直接连接", ""), expected)
+
+    def test_footnote_retains_parenthesis_spanning_lines_and_independent_labels(self):
+        sources = ["Source: Example (with its affiliates,", "as applicable), November 2026.",
+                   "Revenue", "Revenue by region"]
+        reply = ["来源：Example（及其关联公司，", "如适用），2026年11月。",
+                 "营收", "各地区营收"]
+        self.assertEqual(parse_web_translation(json.dumps(reply), len(sources), sources=sources), reply)
+
     def test_full_ocr_line_supersedes_overlapping_suffix(self):
         candidates = [(box(42, 10, 160, 30), "ownership options", .99),
                       (box(4, 10, 198, 30), "and ownership options", .9)]
