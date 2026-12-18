@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="图译识别图片中的文字，翻译后按原版面回填。">
   <title>图译 · AI 图片翻译</title>
-  <link rel="stylesheet" href="/assets/style.css?v=key-local-1">
-  <script src="/assets/app.js?v=ocr-3" defer></script>
+  <link rel="stylesheet" href="/assets/style.css?v={{ version }}">
+  <script src="/assets/app.js?v={{ version }}" defer></script>
 </head>
 <body>
   <header>
@@ -82,6 +82,9 @@
       </div>
     </dialog>
   </main>
-  <footer><a href="https://hy.chnmc.com/" rel="noopener noreferrer" target="_blank">研究报告 · 企业管理报告 · 论文资料</a></footer>
+  <footer>
+    <a href="https://hy.chnmc.com/" rel="noopener noreferrer" target="_blank">研究报告 · 企业管理报告 · 论文资料</a>
+    <small aria-label="版本号">v{{ version }}</small>
+  </footer>
 </body>
 </html>

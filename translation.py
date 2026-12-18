@@ -14,6 +14,20 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 import requests
 
+VERSION = "0.1.6"
+
+# These labels already carry their meaning in the chart. Keep the original
+# pixels even if OCR mistook the zero in "$0" for the letter O.
+_CHART_VALUE = re.compile(
+    r"(?:[QＱ][1-4](?:[-‐‑‒–—/.'’]?\d{2,4})?|(?:19|20)\d{2}[-–—]?[QＱ][1-4]"
+    r"|[$€£¥￥₹₩][OoＯ]|[(（][%％][)）]"
+    r"|(?=.*\d)[\d$€£¥￥₹₩%％‰+−\-‐‑‒–—.,，．:/()（）'’]+)[*†‡¹²³]*", re.I)
+
+
+def chart_value(text):
+    return _CHART_VALUE.fullmatch("".join(text.split())) is not None
+
+
 LANGUAGES = {
     "简体中文": "zh-CN", "繁體中文": "zh-TW", "English": "en", "日本語": "ja",
     "한국어": "ko", "Français": "fr", "Deutsch": "de", "Español": "es",
@@ -137,8 +151,7 @@ def upright_column(crop, engine):
     return None
 
 
-def horizontal_ink_lines(gray):
-    """Locate runs of printed glyphs independently of the OCR detector's tiling."""
+def glyph_mask(gray):
     # Suppress slowly varying backgrounds, grid lines and large illustrations.
     background = cv2.blur(gray, (31, 31))
     difference = gray.astype(np.int16) - background
@@ -147,7 +160,13 @@ def horizontal_ink_lines(gray):
     w, h, area = stats[:, 2:].T
     glyph = (h >= 2) & (h <= 180) & (w <= 6*h) & (h <= 16*w) & (area >= 3)
     glyph[0] = False
-    mask = glyph[labels]
+    return glyph[labels]
+
+
+def horizontal_ink_lines(gray, mask=None):
+    """Locate runs of printed glyphs independently of the OCR detector's tiling."""
+    if mask is None:
+        mask = glyph_mask(gray)
     def spans(occupied):
         edges = np.diff(np.pad(occupied.astype(np.int8), 1))
         return zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1))
@@ -215,31 +234,59 @@ def read_horizontal_line(pixels, columns, engine):
     return result
 
 
-def recover_horizontal_lines(image, regions, engine):
+def recover_horizontal_lines(image, regions, engine, *, review=None):
     scale = min(1, 3200 / max(image.size))
     size = tuple(max(1, round(axis*scale)) for axis in image.size)
     pixels = np.asarray(image.convert("RGB").resize(size, Image.Resampling.LANCZOS))
     gray = cv2.cvtColor(pixels, cv2.COLOR_RGB2GRAY)
-    for left, top, right, bottom, columns in horizontal_ink_lines(gray):
+    mask = glyph_mask(gray)
+    for left, top, right, bottom, columns in horizontal_ink_lines(gray, mask):
         h, w = bottom-top, right-left
+        trimmed_swatch = False
+        # Leave an isolated bar or line swatch in front of a legend intact.
+        gaps = np.flatnonzero(~columns)
+        if gaps.size and gaps[0] > 1.25*h:
+            next_ink = np.flatnonzero(columns[gaps[0]:])
+            if next_ink.size and next_ink[0] >= .3*h:
+                swatch = mask[top:bottom, left:left+gaps[0]]
+                if np.any(swatch.all(axis=1)) and swatch.any(axis=1).sum() < .8*h:
+                    offset = gaps[0] + next_ink[0]
+                    left += offset
+                    columns = columns[offset:]
+                    w = right-left
+                    trimmed_swatch = True
         matches = []
         enclosed = False
+        covered_values = 0
+        crosses_column = False
         for i,(quad,text) in enumerate(regions):
             low, high = quad.min(0)*scale, quad.max(0)*scale
             overlap = max(0, min(right, high[0])-max(left, low[0]))
+            vertical_overlap = min(bottom, high[1])-max(top, low[1])
+            bw, bh = high-low
+            if overlap > .6*bw and vertical_overlap > .5*min(h, bh):
+                if bh > 1.65*bw and w > 2*bw:
+                    crosses_column = True
+                if chart_value(text):
+                    covered_values += 1
             if low[0] <= left+2 and high[0] >= right-2 and low[1] <= top+2 and high[1] >= bottom-2:
                 enclosed = True
             if (overlap > .65 * min(w, high[0]-low[0]) and abs((high[1]+low[1]-top-bottom)/2) < .42*h
                     and .45*h <= high[1]-low[1] <= 1.9*h):
                 matches.append((i,low,high))
-        if (enclosed and not matches) or any(high[0]-low[0] > w*1.16 for _,low,high in matches):
+        # A vertical axis and ticks can bridge unrelated rows in the ink
+        # projection. Reject the extra box before the recognizer invents a line.
+        if crosses_column or covered_values >= 2:
+            continue
+        if (enclosed and not matches) or (not trimmed_swatch and
+                any(high[0]-low[0] > w*1.16 for _,low,high in matches)):
             continue  # A mark inside a wider, intact OCR line.
         centers = [(lo[1]+hi[1])/2 for _,lo,hi in matches]
         if len(centers) >= 2 and max(centers)-min(centers) > .42*h:
             continue  # A staggered axis label or data point belongs to another row.
         if matches and all(hi[1]-lo[1] < .72*h for _,lo,hi in matches):
             continue
-        if len(matches)==1:
+        if len(matches)==1 and not trimmed_swatch:
             i,low,high = matches[0]
             if (w/h < 18 and low[0] <= left+.32*h and high[0] >= right-.32*h):
                 continue
@@ -254,61 +301,106 @@ def recover_horizontal_lines(image, regions, engine):
         for i,_,_ in reversed(matches):
             regions.pop(i)
         regions.append((quad,text))
+    if review is not None:
+        review.extend(review_windows(image.size, gray, mask, regions, scale))
     return sorted(regions, key=lambda item: (item[0][:,1].min(), item[0][:,0].min()))
 
 
-def collect_regions(image, engine, progress):
-    candidates = []
-    windows = detail_windows(image.size)
-    passes = [((0, 0, *image.size), False)]
-    passes.extend((window, rotated) for window in windows for rotated in (False, True))
-    for index, ((left, top, right, bottom), rotated) in enumerate(passes):
-        if progress:
-            progress("正在识别整图…" if index == 0 else f"{'竖排' if rotated else '小字与曲线'}复查 · 分区 {(index+1)//2}/{len(windows)}")
-        tile = image.crop((left, top, right, bottom)).convert("RGB")
-        dark, light = tile.convert("L").getextrema()
-        if light - dark < 6:
+def review_windows(size, gray, mask, regions, scale):
+    """Skip both expensive tile passes only where the first pass explains the ink."""
+    windows = detail_windows(size)
+    # Preserve exhaustive OCR for photos, sparse detections and small originals.
+    if len(regions) < 4 or min(size) < 720 or np.mean(gray > 220) < .65:
+        return windows
+    residual = mask.astype(np.uint8)
+    for quad, text in regions:
+        points = np.rint(quad * scale).astype(np.int32)
+        w, h = np.ptp(points, axis=0)
+        # Do not trust tiny, rotated or implausibly short reads of long boxes.
+        if (h < 16 or h > 1.45*w or w > max(3, len(text)*1.6)*h
+                or abs(points[1,1]-points[0,1]) > .2*h):
             continue
-        zoom = min(1.8 if index else 1, (1400 if index else 1500) / max(tile.size))
-        size = tuple(max(1, round(n * zoom)) for n in tile.size)
-        pixels = np.asarray(tile.resize(size, Image.Resampling.LANCZOS))
-        # Rotating the detailed view gives sideways text a horizontal reading pass.
-        view = np.ascontiguousarray(np.rot90(pixels)) if rotated else pixels
-        h, w = view.shape[:2]
-        view = cv2.copyMakeBorder(view, 12, max(12, 32-h), 12, max(12, 32-w), cv2.BORDER_REPLICATE)
-        rows, _ = engine(view, text_score=.28, box_thresh=.43)
-        for box, text, confidence in rows or []:
-            points = np.array(box, dtype=np.float32) - 12
-            if rotated:
-                x, y = points.T.copy()
-                points = np.column_stack((size[0] - 1 - y, x))
-                points = engine.text_det.order_points_clockwise(points)
-            points = np.clip(points, (0, 0), (size[0]-1, size[1]-1)).astype(np.float32)
-            x0, y0 = points.min(axis=0).astype(int)
-            x1, y1 = points.max(axis=0).astype(int) + 1
-            if x1-x0 < 2 or y1-y0 < 2:
-                continue
-            crop = pixels[y0:y1, x0:x1]
-            if y1-y0 > (x1-x0) * 1.7:
-                column = upright_column(crop, engine)
-                if column:
-                    text, confidence = column
-            elif confidence < .97:
-                straight = curved_crop(crop)
-                if straight is not None:
-                    revised, _ = engine.text_rec([straight])
-                    if revised[0][1] > confidence:
-                        text, confidence = revised[0]
-            text = text.strip()
-            if not text or confidence < .48:
-                continue
-            # Discard fragments touching an interior tile edge.
-            if index and (left and x0 < 3 or top and y0 < 3 or right < image.width and x1 > size[0]-3
-                          or bottom < image.height and y1 > size[1]-3):
-                continue
-            points *= np.array(tile.size) / size
-            points += [left, top]
-            candidates.append((points, text, confidence))
+        cv2.fillConvexPoly(residual, points, 0)
+    # Thin edge fragments left by the detector are not new words.
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(residual)
+    w, h, area = stats[:, 2:].T
+    real = (w >= 2) & (h >= 4) & (area >= 8)
+    real[0] = False
+    unexplained = real[labels]
+    selected = []
+    for window in windows:
+        x0, y0, x1, y1 = np.rint(np.array(window)*scale).astype(int)
+        if unexplained[y0:y1,x0:x1].any():
+            selected.append(window)
+    return selected
+
+
+def tile_candidates(image, engine, window, *, detail, rotated=False):
+    left, top, right, bottom = window
+    tile = image.crop((left, top, right, bottom)).convert("RGB")
+    dark, light = tile.convert("L").getextrema()
+    if light - dark < 6:
+        return
+    zoom = min(1.8 if detail else 1, (1400 if detail else 1500) / max(tile.size))
+    size = tuple(max(1, round(n * zoom)) for n in tile.size)
+    pixels = np.asarray(tile.resize(size, Image.Resampling.LANCZOS))
+    # Rotating the detailed view gives sideways text a horizontal reading pass.
+    view = np.ascontiguousarray(np.rot90(pixels)) if rotated else pixels
+    h, w = view.shape[:2]
+    view = cv2.copyMakeBorder(view, 12, max(12, 32-h), 12, max(12, 32-w), cv2.BORDER_REPLICATE)
+    rows, _ = engine(view, text_score=.28, box_thresh=.43)
+    for box, text, confidence in rows or []:
+        points = np.array(box, dtype=np.float32) - 12
+        if rotated:
+            x, y = points.T.copy()
+            points = np.column_stack((size[0] - 1 - y, x))
+            points = engine.text_det.order_points_clockwise(points)
+        points = np.clip(points, (0, 0), (size[0]-1, size[1]-1)).astype(np.float32)
+        x0, y0 = points.min(axis=0).astype(int)
+        x1, y1 = points.max(axis=0).astype(int) + 1
+        if x1-x0 < 2 or y1-y0 < 2:
+            continue
+        crop = pixels[y0:y1, x0:x1]
+        if y1-y0 > (x1-x0) * 1.7:
+            column = upright_column(crop, engine)
+            if column:
+                text, confidence = column
+        elif confidence < .97:
+            straight = curved_crop(crop)
+            if straight is not None:
+                revised, _ = engine.text_rec([straight])
+                if revised[0][1] > confidence:
+                    text, confidence = revised[0]
+        text = text.strip()
+        if not text or confidence < .48:
+            continue
+        # Discard fragments touching an interior tile edge.
+        if detail and (left and x0 < 3 or top and y0 < 3 or right < image.width and x1 > size[0]-3
+                      or bottom < image.height and y1 > size[1]-3):
+            continue
+        points *= np.array(tile.size) / size
+        points += [left, top]
+        yield points, text, confidence
+
+
+def collect_regions(image, engine, progress, *, adaptive=False):
+    if progress:
+        progress("正在识别整图…")
+    candidates = list(tile_candidates(image, engine, (0, 0, *image.size), detail=False))
+    windows = detail_windows(image.size)
+    if adaptive and min(image.size) >= 720 and len(candidates) >= 4:
+        if progress:
+            progress("正在核对长标题并定位需要复查的小字和竖排区域…")
+        windows = []
+        initial = recover_horizontal_lines(image, merge_candidates(candidates.copy()),
+                                           engine, review=windows)
+        if not windows:
+            return initial
+    for i, window in enumerate(windows, 1):
+        for rotated in (False, True):
+            if progress:
+                progress(f"{'竖排' if rotated else '小字与曲线'}复查 · 分区 {i}/{len(windows)}")
+            candidates.extend(tile_candidates(image, engine, window, detail=True, rotated=rotated))
     if progress:
         progress("正在核对整行边界、长标题和遗漏文字…")
     return recover_horizontal_lines(image, merge_candidates(candidates), engine)
@@ -342,8 +434,12 @@ def merge_candidates(candidates):
     regions = []
     for quad, text, _, _, _ in sorted(kept, key=lambda item: item[3][0]):
         best, distance = None, float("inf")
-        for i, (previous, _) in enumerate(regions):
+        for i, (previous, earlier) in enumerate(regions):
             gap = np.linalg.norm(previous[1] - quad[0])
+            # Keep a numeric axis tick separate from a neighbouring data label.
+            if (gap > .35 * np.linalg.norm(previous[3] - previous[0])
+                    and chart_value(text) and chart_value(earlier)):
+                continue
             if gap < distance:
                 merged = join_line(previous, quad)
                 if merged is not None:
@@ -358,11 +454,11 @@ def merge_candidates(candidates):
     return sorted(regions, key=lambda item: (item[0][:,1].min(), item[0][:,0].min()))
 
 
-def recognize(image, mode=OCR_MODES[0], progress=None):
+def recognize(image, mode=OCR_MODES[0], progress=None, *, adaptive=False):
     global _gpu_unavailable, _ocr_backend
     if mode == OCR_MODES[0] and not _gpu_unavailable:
         try:
-            regions = collect_regions(image, ocr_engine("DmlExecutionProvider"), progress)
+            regions = collect_regions(image, ocr_engine("DmlExecutionProvider"), progress, adaptive=adaptive)
             _ocr_backend = "GPU（DirectML）"
             return regions
         except InterruptedError:
@@ -371,7 +467,7 @@ def recognize(image, mode=OCR_MODES[0], progress=None):
             _gpu_unavailable = True
             _ocr_engines.pop("DmlExecutionProvider", None)
     _ocr_backend = "CPU"
-    return collect_regions(image, ocr_engine("CPUExecutionProvider"), progress)
+    return collect_regions(image, ocr_engine("CPUExecutionProvider"), progress, adaptive=adaptive)
 
 
 def is_cjk(char):
@@ -670,6 +766,8 @@ def parse_web_translation(raw, expected, *, sources=None, language="", instructi
         raise ValueError("剪贴板里是提示词。请复制 AI 的回复。")
     ids = range(1, expected + 1)
     found = reply_items(raw, ids)
+    if sources is not None:
+        found.update((i, s) for i, s in enumerate(sources, 1) if chart_value(s))
     missing = [str(i) for i in ids if i not in found]
     if missing:
         raise ValueError(f"已匹配 {len(found)}/{expected} 条译文。请粘贴完整回复，或补齐带编号的译文。待核对编号 "
@@ -678,7 +776,7 @@ def parse_web_translation(raw, expected, *, sources=None, language="", instructi
 
 
 def translate(lines, language, provider, key, mode, address, model="", instructions="", api_base="", progress=None):
-    results = {}
+    results = {i: s for i, s in enumerate(lines, 1) if chart_value(s)}
     for start in range(0, len(lines), 24):
         batch = list(range(start + 1, min(start + 24, len(lines)) + 1))
         residues = {}
@@ -834,9 +932,13 @@ def repaint(image, regions, translations, locale, text_percent=100):
     rgb = np.array(image.convert("RGB"))
     height, width = rgb.shape[:2]
     combined = np.zeros((height, width), np.uint8)
+    protected = []
     layers = []
     source_sizes = []
     for (points, source), value, alignment in zip(regions, translations, line_alignments(regions)):
+        if chart_value(source):
+            protected.append(points)
+            continue
         value = value.strip()
         if not value or source == value:
             continue
@@ -912,6 +1014,12 @@ def repaint(image, regions, translations, locale, text_percent=100):
             layer = layer.rotate(angle, Image.Resampling.BICUBIC, expand=True)
         result.alpha_composite(layer, dest=(round(center[0] - layer.width / 2),
                                             round(center[1] - layer.height / 2)))
+    if protected and layers:
+        # Also protect against inpainting or glyphs from a neighbouring box.
+        combined.fill(0)
+        for points in protected:
+            cv2.fillConvexPoly(combined, np.rint(points).astype(np.int32), 255)
+        result.paste(image.convert("RGBA"), mask=Image.fromarray(combined))
     return result
 
 

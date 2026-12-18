@@ -53,8 +53,14 @@ figcaption span { color: var(--muted); font-size: .83rem; font-weight: normal;
 .preview.is-over { outline: 2px dashed var(--teal); outline-offset: -4px; }
 .exports { margin: .85rem 0; }
 .status { min-height: 1.4em; color: var(--muted); }
-footer { padding: .65rem 1rem; text-align: center; background: #d6e6ea; }
-footer a { color: var(--blue); }
+footer { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center;
+  padding: .65rem 1rem; text-align: center; background: #d6e6ea; }
+footer a { grid-column: 2; color: var(--blue); }
+footer small { justify-self: end; color: var(--muted); font-size: .8125rem; }
+@media (max-width: 440px) {
+  footer { grid-template-columns: 1fr; row-gap: .25rem; }
+  footer a { grid-column: 1; }
+}
 dialog { border: 1px solid var(--line); border-radius: 6px; width: min(40rem, calc(100vw - 2rem));
   color: var(--ink); background: var(--paper); }
 dialog::backdrop { background: #132e3caa; }

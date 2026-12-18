@@ -6,6 +6,7 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 from translation import english_residue, font_file, merge_candidates, parse_web_translation, recover_horizontal_lines, repaint, translate, uniform_font_sizes
+from translation import chart_value, collect_regions, detail_windows, glyph_mask, review_windows
 
 
 def box(x, y, w, h):
@@ -13,6 +14,87 @@ def box(x, y, w, h):
 
 
 class TranslationTests(unittest.TestCase):
+    def test_numeric_locks_do_not_apply_to_descriptions(self):
+        for s in ("$40", "$34.9", "40$344", "$O", "−4.2%", "Q4–26*", "Q1-25", "2026 Q3", "€1,200"):
+            self.assertTrue(chart_value(s), s)
+        for s in ("Deal value ($bn)", "Q1 growth", "Top 40", "2008–2012 vintages", "36.4% weighted average"):
+            self.assertFalse(chart_value(s), s)
+
+    def test_axis_and_two_values_do_not_generate_an_extra_line(self):
+        from unittest.mock import Mock
+        rows = [(box(37,220,23,142), "Deal value ($bn)"),
+                (box(89,353,35,21), "$40"), (box(171,359,51,22), "$34.9")]
+        engine = Mock()
+        candidate = (41, 322, 219, 379, np.ones(178, dtype=bool))
+        with patch("translation.horizontal_ink_lines", return_value=[candidate]):
+            for items in (rows, rows[1:]):
+                result = recover_horizontal_lines(Image.new("RGB", (242, 400), "white"), items.copy(), engine)
+                self.assertEqual([s for _,s in result], [s for _,s in items])
+        engine.text_rec.assert_not_called()
+
+    def test_locked_numbers_never_enter_api_and_survive_web_replies(self):
+        sources = ["$40", "Revenue", "$34.9", "Q4–26*"]
+        expected = ["$40", "营收", "$34.9", "Q4–26*"]
+        with patch("translation.request_translation", return_value='{"lines":[{"id":2,"text":"营收"}]}') as call:
+            self.assertEqual(translate(sources, "简体中文", "DeepSeek API", "", "直接连接", ""), expected)
+            sent = json.loads(call.call_args.args[0].split(". Input JSON: ")[1])
+            self.assertEqual(sent, [{"id": 2, "source": "Revenue"}])
+        self.assertEqual(parse_web_translation('["40美元","营收","349美元","第四季度"]', 4,
+                                               sources=sources), expected)
+
+    def test_locked_pixels_survive_nearby_redraw_and_text_scaling(self):
+        im = Image.new("RGB", (220, 64), "white")
+        ImageDraw.Draw(im).rectangle((96, 22, 125, 39), fill="black")
+        rows = [(box(5, 16, 97, 28), "Caption"), (box(94, 16, 35, 28), "$40")]
+        for percent in (50, 100, 200):
+            result = repaint(im, rows, ["说明", "40美元"], "zh-CN", percent)
+            self.assertTrue(np.array_equal(np.asarray(im)[16:45,94:130], np.asarray(result)[16:45,94:130,:3]))
+
+    def test_recovered_legend_leaves_the_colour_swatch_outside_the_label(self):
+        from unittest.mock import Mock
+        im = Image.new("RGB", (180, 48), "white")
+        draw = ImageDraw.Draw(im)
+        draw.rectangle((6, 19, 30, 27), fill="#ff5400")
+        for x in range(39, 146, 10):
+            draw.rectangle((x, 15, x+6, 31), fill="black")
+        engine = Mock()
+        engine.text_rec.return_value = ([("Deal value", .99)], None)
+        rows = recover_horizontal_lines(im, [(box(25, 13, 124, 20), "1Deal value")], engine)
+        self.assertEqual([s for _, s in rows], ["Deal value"])
+        self.assertGreater(rows[0][0][:, 0].min(), 30)
+        result = repaint(im, rows, ["交易金额"], "zh-CN")
+        self.assertTrue(np.array_equal(np.asarray(im)[:, :32], np.asarray(result)[:, :32, :3]))
+
+    def test_chart_values_remain_separate_in_web_ocr(self):
+        items = [(box(0, 10, 79, 64), "40", .8), (box(120, 20, 148, 74), "35.7", .9)]
+        rows = merge_candidates(items)
+        self.assertEqual([text for _, text in rows], ["40", "35.7"])
+
+    def test_only_covered_tiles_are_skipped(self):
+        size = (2160, 1440)
+        gray = np.full(size[::-1], 255, np.uint8)
+        rows = [(box(20, y, 90, 24), "Label") for y in (20, 50, 80, 110)]
+        for y in (20, 50, 80, 110):
+            gray[y+2:y+20,24:34] = 0
+        self.assertEqual(review_windows(size, gray, glyph_mask(gray), rows, 1), [])
+        # A small unrecognised glyph near the lower right requires a second look.
+        gray[-30:-23, -30:-25] = 0
+        self.assertEqual(review_windows(size, gray, glyph_mask(gray), rows, 1), [detail_windows(size)[-1]])
+        # A recognised vertical label still needs the rotated pass.
+        rows.append((box(2120, 1360, 24, 70), "AB"))
+        self.assertTrue(review_windows(size, gray, glyph_mask(gray), rows, 1))
+        self.assertEqual(review_windows(size, gray, glyph_mask(gray), [], 1), detail_windows(size))
+
+    def test_web_ocr_keeps_both_orientations_on_ambiguous_images(self):
+        from unittest.mock import Mock
+        im = Image.new("RGB", (128, 96), "white")
+        ImageDraw.Draw(im).rectangle((20, 20, 40, 42), fill="black")
+        engine = Mock(return_value=([], None))
+        self.assertEqual(collect_regions(im, engine, None, adaptive=True), [])
+        self.assertEqual(engine.call_count, 3)
+        self.assertEqual(engine.call_args_list[1].args[0].shape[:2],
+                         engine.call_args_list[2].args[0].shape[1::-1])
+
     def test_retry_requests_only_missing_ids_and_restores_original_order(self):
         prompts = []
         def service(prompt, *args):

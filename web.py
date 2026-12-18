@@ -5,18 +5,18 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
 
-from flask import Flask, jsonify, request, send_file, send_from_directory
+from flask import Flask, jsonify, render_template, request, send_file
 from PIL import Image, ImageOps
 import requests
 from werkzeug.exceptions import RequestEntityTooLarge
 
 from image_formats import EXPORT_FORMATS, IMAGE_LIMIT, export_image, open_image
 from translation import (
-    API_PROVIDERS, LANGUAGES, NETWORKS, OCR_MODES, WEB_PROVIDERS,
+    API_PROVIDERS, LANGUAGES, NETWORKS, OCR_MODES, VERSION, WEB_PROVIDERS,
     parse_web_translation, recognize, repaint, translate, translation_prompt,
 )
 
-app = Flask(__name__, static_folder="static", static_url_path="/assets")
+app = Flask(__name__, static_folder="static", static_url_path="/assets", template_folder="static")
 app.config.update(MAX_CONTENT_LENGTH=20 * 1024 * 1024, MAX_FORM_MEMORY_SIZE=256 * 1024, MAX_FORM_PARTS=24)
 ocr_lock = Lock()
 progress_lock = Lock()
@@ -54,7 +54,7 @@ def response_headers(response):
 
 @app.get("/")
 def index():
-    return send_from_directory(app.static_folder, "index.html")
+    return render_template("index.html", version=VERSION)
 
 
 @app.get("/healthz")
@@ -133,7 +133,7 @@ def process_image():
         image = read_upload()
         progress("等待 OCR 识别…")
         with ocr_lock:
-            regions = recognize(image, OCR_MODES[1], progress)
+            regions = recognize(image, OCR_MODES[1], progress, adaptive=True)
         if not regions:
             raise ValueError("未识别到文字。可试用清晰的中文或拉丁字母图片。")
         source_lines = [text for _, text in regions]
@@ -143,7 +143,7 @@ def process_image():
             reply = request.form.get("reply", "")
             if len(reply) > 100_000:
                 raise ValueError("网页回复过长。")
-            translated = parse_web_translation(reply, len(regions))
+            translated = parse_web_translation(reply, len(regions), sources=source_lines)
         else:
             translated = translate(source_lines, language, provider, key, NETWORKS[0], "", model, instructions, progress=progress)
         progress(f"已翻译 {len(translated)} 条 · 正在按原版面回填…")

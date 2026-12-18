@@ -15,7 +15,7 @@ import webbrowser
 from PIL import Image, ImageOps, ImageTk
 import requests
 
-from translation import (API_PROVIDERS, CUSTOM_API, LANGUAGES, NETWORKS, OCR_MODES, PROTOCOLS, PROVIDERS, WEB_PROVIDERS,
+from translation import (API_PROVIDERS, CUSTOM_API, LANGUAGES, NETWORKS, OCR_MODES, PROTOCOLS, PROVIDERS, VERSION, WEB_PROVIDERS,
                          codex_path, downloads_folder, ocr_backend, parse_web_translation, proxy_address, recognize,
                          repaint, start_login, translate, translation_prompt)
 from image_formats import EXPORT_FORMATS, IMAGE_LIMIT, IMAGE_SUFFIXES, export_image, open_image
@@ -264,12 +264,14 @@ class App:
         self.activity = ttk.Progressbar(status_row, mode="indeterminate", length=100)
         tk.Label(status_row, textvariable=self.status, bg=BG, fg=MUTED, anchor="w", padx=22, pady=8).pack(side="left")
         banner = tk.Frame(root, bg="#d8e8ed")
-        banner.pack(fill="x")
+        banner.pack(side="bottom", fill="x", before=hero)
         link = tk.Button(banner, text="研究报告 · 企业管理报告 · 论文资料", fg=NAVY, bg="#d8e8ed",
                          activebackground="#c3dae2", cursor="hand2", relief="flat", bd=0,
                          font=(FONT, 9, "underline"), pady=5,
                          command=lambda: webbrowser.open("https://hy.chnmc.com/"))
         link.pack()
+        self.version_label = tk.Label(banner, text=f"v{VERSION}", fg=MUTED, bg="#d8e8ed", font=(FONT, 9))
+        self.version_label.place(relx=1, rely=.5, anchor="e", x=-16)
         root.bind("<Control-KeyPress-v>", self.shortcut)
         root.bind("<Control-KeyPress-V>", self.shortcut)
         self.sync_settings()
@@ -700,7 +702,8 @@ class App:
             if not response.get("1.0", "end-1c").strip() and not paste_reply():
                 return
             try:
-                lines = parse_web_translation(response.get("1.0", "end-1c"), len(regions))
+                lines = parse_web_translation(response.get("1.0", "end-1c"), len(regions),
+                                              sources=[text for _, text in regions])
             except ValueError as error:
                 warn(str(error))
                 response.focus_set()
@@ -818,8 +821,15 @@ def smoke_test(destination):
             if name == "JPG":
                 assert all(channel > 245 for channel in exported.getpixel((0, 0)))
     root = tk.Tk()
-    App(root)
+    app = App(root)
     root.update()
+    label = app.version_label
+    assert label.winfo_ismapped() and label.cget("text") == f"v{VERSION}"
+    assert label.winfo_x() + label.winfo_width() >= root.winfo_width() - 24
+    root.geometry("855x530")
+    app.toggle_settings()
+    root.update()
+    assert label.winfo_ismapped() and label.master.winfo_y() + label.master.winfo_height() == root.winfo_height()
     root.destroy()
 
 
