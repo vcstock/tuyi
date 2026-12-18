@@ -703,7 +703,8 @@ class App:
                 return
             try:
                 lines = parse_web_translation(response.get("1.0", "end-1c"), len(regions),
-                                              sources=[text for _, text in regions])
+                                              sources=[text for _, text in regions],
+                                              language=language, instructions=instructions)
             except ValueError as error:
                 warn(str(error))
                 response.focus_set()

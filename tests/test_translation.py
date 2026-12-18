@@ -166,6 +166,16 @@ class TranslationTests(unittest.TestCase):
                  "营收", "各地区营收"]
         self.assertEqual(parse_web_translation(json.dumps(reply), len(sources), sources=sources), reply)
 
+    def test_default_chart_terms_and_surplus_nested_footnote_pair(self):
+        sources = ["Travel deal value and volume", "Deal volume", "Dealvolume",
+                   "Source: Example (and affiliates, as", "applicable), November 2026."]
+        reply = ["旅游交易金额和交易量", "交易量", "成交量", "来源：Example（及关联公司（如",
+                 "适用）），2026年11月。"]
+        expected = ["旅游交易金额和交易数量", "交易数量", "交易数量",
+                    "来源：Example（及关联公司如", "适用），2026年11月。"]
+        self.assertEqual(parse_web_translation(json.dumps(reply), len(sources), sources=sources,
+                                               language="简体中文"), expected)
+
     def test_full_ocr_line_supersedes_overlapping_suffix(self):
         candidates = [(box(42, 10, 160, 30), "ownership options", .99),
                       (box(4, 10, 198, 30), "and ownership options", .9)]

@@ -14,7 +14,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 import requests
 
-VERSION = "0.1.7"
+VERSION = "0.1.8"
 
 # These labels already carry their meaning in the chart. Keep the original
 # pixels even if OCR mistook the zero in "$0" for the letter O.
@@ -803,12 +803,21 @@ def _drop_repeated_continuation(left, right):
     return left
 
 
-def reconcile_image_translation(sources, translated):
+def reconcile_image_translation(sources, translated, language="", instructions=""):
     # Exact short labels (including OCR spacing differences) share one
     # translation. Compare their whole source, including any units.
     labels = {}
     output = list(translated)
+    use_chart_terms = language == "简体中文" and not instructions.strip()
     for i, source in enumerate(sources):
+        if use_chart_terms:
+            label = " ".join(source.casefold().split())
+            if label in {"deal volume", "dealvolume"}:
+                output[i] = "交易数量"
+            elif label in {"deal value ($bn)", "deal value($bn)"}:
+                output[i] = "交易金额（十亿美元）"
+            elif re.search(r"\bdeal value and volume\b", label):
+                output[i] = re.sub(r"交易量|成交量|成交数量|交易宗数|交易笔数", "交易数量", output[i])
         if chart_value(source) or len(source) > 60 or not re.fullmatch(r"[A-Za-z][A-Za-z0-9 $€£¥%()/–-]*", source):
             continue
         key = "".join(source.casefold().split())
@@ -829,6 +838,26 @@ def reconcile_image_translation(sources, translated):
             for original, actual in zip(source_marks, output_marks):
                 for row, col in actual[len(original):]:
                     excess.setdefault(start + row, set()).add(col)
+            # Models sometimes add nested parentheses around the continuation
+            # itself. Remove surplus nested pairs, preserving the original pair
+            # that spans the lines.
+            original_opens = sum(line.count("(") + line.count("（") for line in sources[start:end])
+            stack, nested = [], []
+            for row in range(start, end):
+                for col, char in enumerate(output[row]):
+                    if col in excess.get(row, ()):
+                        continue
+                    if char in "(（":
+                        stack.append((row, col))
+                    elif char in ")）" and stack:
+                        opening = stack.pop()
+                        if stack:
+                            nested.append((opening, (row, col)))
+            remaining_opens = sum(line.count("(") + line.count("（") for line in output[start:end])
+            removed_opens = sum(output[row][col] in "(（" for row, cols in excess.items() for col in cols)
+            for pair in nested[:max(0, remaining_opens - removed_opens - original_opens)]:
+                for row, col in pair:
+                    excess.setdefault(row, set()).add(col)
             for row, columns in excess.items():
                 output[row] = "".join(char for col, char in enumerate(output[row]) if col not in columns).strip()
         start = end
@@ -851,7 +880,7 @@ def parse_web_translation(raw, expected, *, sources=None, language="", instructi
         raise ValueError(f"已匹配 {len(found)}/{expected} 条译文。请粘贴完整回复，或补齐带编号的译文。待核对编号 "
                          + "、".join(missing[:20]) + ("…" if len(missing) > 20 else ""))
     translated = [found[i] for i in ids]
-    return reconcile_image_translation(sources, translated) if sources is not None else translated
+    return reconcile_image_translation(sources, translated, language, instructions) if sources is not None else translated
 
 
 def translate(lines, language, provider, key, mode, address, model="", instructions="", api_base="", progress=None):
@@ -859,8 +888,9 @@ def translate(lines, language, provider, key, mode, address, model="", instructi
     # Share source context across batches, including headings and legends
     # separated by numeric labels. Keep requests bounded on text-heavy images.
     context = json.dumps([s for s in lines if not chart_value(s)], ensure_ascii=False)
-    for start in range(0, len(lines), 24):
-        batch = list(range(start + 1, min(start + 24, len(lines)) + 1))
+    pending_ids = [i for i in range(1, len(lines) + 1) if i not in results]
+    for start in range(0, len(pending_ids), 24):
+        batch = pending_ids[start:start + 24]
         residues = {}
         usable = {}
         for size in (24, 6, 1):
@@ -905,7 +935,7 @@ def translate(lines, language, provider, key, mode, address, model="", instructi
         missing = [str(i) for i in batch if i not in results]
         if missing:
             raise ValueError("模型补译后仍缺少有效译文，请重试或更换模型。原文编号 " + "、".join(missing))
-    return reconcile_image_translation(lines, [results[i] for i in range(1, len(lines) + 1)])
+    return reconcile_image_translation(lines, [results[i] for i in range(1, len(lines) + 1)], language, instructions)
 
 
 def line_alignments(regions):
